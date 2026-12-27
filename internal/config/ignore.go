@@ -25,6 +25,9 @@ var DefaultIgnorePatterns = []string{
 	"dist/",
 	"build/",
 	"target/",
+	// Skip generated C# without hiding other languages under bin or obj.
+	"**/bin/**/*.[cC][sS]",
+	"**/obj/**/*.[cC][sS]",
 	".venv/",
 	"venv/",
 	".tox/",

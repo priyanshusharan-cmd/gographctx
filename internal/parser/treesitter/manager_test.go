@@ -116,6 +116,12 @@ impl Greeter {
 `,
 		},
 		{
+			lang:     LangCSharp,
+			filePath: "src/Greeter.cs",
+			rootType: "compilation_unit",
+			source:   `namespace Demo { public class Greeter { public string Hello(string name) => "Hello " + name; } }`,
+		},
+		{
 			lang:     LangJava,
 			filePath: "src/Greeter.java",
 			rootType: "program",
@@ -172,7 +178,7 @@ public class Greeter {
 }
 
 func TestLanguageAndExtensionDiscovery(t *testing.T) {
-	wantLangs := []string{LangGo, LangJava, LangJavaScript, LangPython, LangRust, LangTSX, LangTypeScript}
+	wantLangs := []string{LangCSharp, LangGo, LangJava, LangJavaScript, LangPython, LangRust, LangTSX, LangTypeScript}
 	if got := SupportedLanguages(); !slices.Equal(got, wantLangs) {
 		t.Fatalf("SupportedLanguages() = %v, want %v", got, wantLangs)
 	}
@@ -190,6 +196,7 @@ func TestLanguageAndExtensionDiscovery(t *testing.T) {
 		"index.cjs":        LangJavaScript,
 		"index.jsx":        LangJavaScript,
 		"lib.rs":           LangRust,
+		"Greeter.CS":       LangCSharp,
 		"Application.JAVA": LangJava,
 	}
 	for path, want := range cases {

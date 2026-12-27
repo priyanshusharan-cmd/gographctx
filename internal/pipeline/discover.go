@@ -59,6 +59,7 @@ var defaultExtToLang = map[string]string{
 	".jsx":  "javascript",
 	".rs":   "rust",
 	".java": "java",
+	".cs":   "csharp",
 }
 
 // DetectLanguage resolves the canonical parser language for filePath using reg
@@ -70,6 +71,11 @@ func DetectLanguage(filePath string, reg *parser.Registry) (string, bool) {
 		}
 	}
 	ext := parser.NormalizeExtension(filepath.Ext(strings.TrimSpace(filePath)))
+	// Track A provides grammar discovery only. An indexing run needs a
+	// registered extractor before it can process C# files.
+	if ext == ".cs" && reg != nil {
+		return "", false
+	}
 	if ext == "" {
 		return "", false
 	}
