@@ -151,6 +151,7 @@ func DefaultResolverRegistry() (*resolver.Registry, error) {
 		resolverlang.NewJavaScriptResolver(),
 		resolverlang.NewRustResolver(),
 		resolverlang.NewJavaResolver(),
+		resolverlang.NewCSharpResolver(),
 	} {
 		if err := reg.Register(lr); err != nil {
 			return nil, err
