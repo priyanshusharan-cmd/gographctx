@@ -71,7 +71,7 @@ func DetectLanguage(filePath string, reg *parser.Registry) (string, bool) {
 		}
 	}
 	ext := parser.NormalizeExtension(filepath.Ext(strings.TrimSpace(filePath)))
-	// Custom registries may omit C# support. An indexing run needs a
+	// Track A provides grammar discovery only. An indexing run needs a
 	// registered extractor before it can process C# files.
 	if ext == ".cs" && reg != nil {
 		return "", false

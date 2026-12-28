@@ -131,9 +131,6 @@ func DefaultParserRegistry(mgr *treesitter.Manager) (*parser.Registry, error) {
 	if _, err := parserlang.RegisterRust(reg, mgr); err != nil {
 		return nil, err
 	}
-	if _, err := parserlang.RegisterCSharp(reg, mgr); err != nil {
-		return nil, err
-	}
 	if _, err := parserlang.RegisterJava(reg, mgr); err != nil {
 		return nil, err
 	}
@@ -151,7 +148,6 @@ func DefaultResolverRegistry() (*resolver.Registry, error) {
 		resolverlang.NewJavaScriptResolver(),
 		resolverlang.NewRustResolver(),
 		resolverlang.NewJavaResolver(),
-		resolverlang.NewCSharpResolver(),
 	} {
 		if err := reg.Register(lr); err != nil {
 			return nil, err
