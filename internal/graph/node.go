@@ -100,8 +100,10 @@ func ParseNodeKind(s string) (NodeKind, error) {
 
 // Param represents a function or method parameter.
 type Param struct {
-	Name string `json:"name"`
-	Type string `json:"type,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+	Variadic bool   `json:"variadic,omitempty"`
+	Name     string `json:"name"`
+	Type     string `json:"type,omitempty"`
 }
 
 // Node represents a symbol or structural entity in the code graph.

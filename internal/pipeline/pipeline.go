@@ -131,6 +131,9 @@ func DefaultParserRegistry(mgr *treesitter.Manager) (*parser.Registry, error) {
 	if _, err := parserlang.RegisterRust(reg, mgr); err != nil {
 		return nil, err
 	}
+	if _, err := parserlang.RegisterCSharp(reg, mgr); err != nil {
+		return nil, err
+	}
 	if _, err := parserlang.RegisterJava(reg, mgr); err != nil {
 		return nil, err
 	}
