@@ -18,6 +18,7 @@ import (
 	javagrammar "github.com/odvcencio/gotreesitter/grammars/java"
 	jsgrammar "github.com/odvcencio/gotreesitter/grammars/javascript"
 	pythongrammar "github.com/odvcencio/gotreesitter/grammars/python"
+	rubygrammar "github.com/odvcencio/gotreesitter/grammars/ruby"
 	rustgrammar "github.com/odvcencio/gotreesitter/grammars/rust"
 	tsxgrammar "github.com/odvcencio/gotreesitter/grammars/tsx"
 	tsgrammar "github.com/odvcencio/gotreesitter/grammars/typescript"
@@ -34,6 +35,7 @@ const (
 	LangJavaScript = "javascript"
 	LangRust       = "rust"
 	LangJava       = "java"
+	LangRuby       = "ruby"
 )
 
 var (
@@ -95,6 +97,11 @@ var builtinSpecs = []languageSpec{
 		name:       LangJava,
 		extensions: []string{".java"},
 		load:       javagrammar.Language,
+	},
+	{
+		name:       LangRuby,
+		extensions: []string{".rb"},
+		load:       rubygrammar.Language,
 	},
 }
 

@@ -254,6 +254,9 @@ func IndexRepository(ctx context.Context, repoPath string, cfg config.Config, op
 			} else if store != nil {
 				_ = store.Close()
 			}
+			if errors.Is(loadErr, storage.ErrVersionMismatch) {
+				return nil, loadErr
+			}
 		}
 		timings.Load = time.Since(loadStart)
 	}
@@ -406,6 +409,17 @@ func indexFullBatch(
 	batch.NameIndex = nil
 	if err != nil {
 		return nil, nil, err
+	}
+	// Release heavy transient resolver-only slices now that resolution is complete.
+	for _, pf := range batch.Files {
+		if pf == nil {
+			continue
+		}
+		pf.Imports = nil
+		pf.Calls = nil
+		pf.LocalVars = nil
+		pf.References = nil
+		pf.ParseErrors = nil
 	}
 	if len(files) >= 250 {
 		runtime.GC()
@@ -737,6 +751,7 @@ func synthesizeIndexInputsFromView(v *graph.ReadView, reParsed []*parser.ParsedF
 					Name:           n.Name,
 					QName:          n.QName,
 					UnderlyingType: n.Type,
+					IsAlias:        n.IsAlias,
 					StartLine:      n.StartLine,
 					Exported:       n.Exported,
 				})

@@ -530,29 +530,58 @@ func TestPythonCrossFileSelfAttrChain(t *testing.T) {
 
 	batch, err := coord.ParseFiles(context.Background(), []parser.FileInput{
 		{
-			Path: "models.py",
+			Path: "base.py",
 			Source: []byte(`class Body:
     def read(self) -> str:
         return ""
 
-class Req:
+class PreparedRequest:
     def __init__(self):
         self.body = Body()
+
+class RequestBase:
+    def __init__(self):
+        self.prep = PreparedRequest()
+
+class BaseTransport:
+    def send(self) -> str:
+        return ""
+`),
+		},
+		{
+			Path: "models.py",
+			Source: []byte(`from base import BaseTransport, PreparedRequest, RequestBase
+
+class Request(RequestBase):
+    pass
 
 class EmptyReq:
     def __init__(self):
         self.body = None
+
+class Adapter(BaseTransport):
+    pass
+
+class Session:
+    def get_adapter(self):
+        return Adapter()
 `),
 		},
 		{
 			Path: "caller.py",
-			Source: []byte(`from models import Req, EmptyReq
+			Source: []byte(`from base import PreparedRequest
+from models import Request, EmptyReq, Session
 
 def go():
-    r = Req()
-    r.body.read()
+    prep = PreparedRequest()
+    prep.body.read()
+    r = Request()
+    r.prep.body.read()
     e = EmptyReq()
     e.body.read()
+    session = Session()
+    session.get_adapter().send()
+    unknown.prep.body.read()
 `),
 		},
 	})
@@ -580,17 +609,27 @@ def go():
 			if err != nil {
 				t.Fatalf("ResolveFile failed: %v", err)
 			}
-			foundRead := false
+			foundReads := map[uint32]string{
+				6:  "base::Body::read",
+				8:  "base::Body::read",
+				12: "base::BaseTransport::send",
+			}
 			for _, c := range fr.Resolved {
-				if c.Line == 7 {
-					t.Fatalf("negative: EmptyReq.body=None must NOT resolve e.body.read(): %+v", c)
+				for line, target := range foundReads {
+					if c.Line == line && c.TargetQName == target {
+						delete(foundReads, line)
+						if line == 12 &&
+							(c.Tier != resolver.TierTypeNarrowed || c.EdgeKind != graph.EdgeLikelyCalls) {
+							t.Fatalf("unannotated get_adapter() inference must emit TierTypeNarrowed/LIKELY_CALLS, got %+v", c)
+						}
+					}
 				}
-				if c.Line == 5 && c.TargetQName == "models::Body::read" {
-					foundRead = true
+				if c.TargetQName == "base::Body::read" && (c.Line == 10 || c.Line == 13) {
+					t.Fatalf("negative: None or untyped look-alike receiver must not resolve: %+v", c)
 				}
 			}
-			if !foundRead {
-				t.Fatalf("expected r.body.read() -> models::Body::read; resolved=%+v unresolved=%+v", fr.Resolved, fr.Unresolved)
+			if len(foundReads) > 0 {
+				t.Fatalf("missing chained or inherited attribute calls %+v; resolved=%+v unresolved=%+v", foundReads, fr.Resolved, fr.Unresolved)
 			}
 		}
 	})
@@ -665,6 +704,107 @@ func TestPythonRepoWideClassFallbackEmitsLikelyCallsTier(t *testing.T) {
 			}
 			if !gotLikely {
 				t.Fatalf("expected c.fetch_data() fallback to emit LIKELY_CALLS; resolved=%+v", fr.Resolved)
+			}
+		}
+	})
+}
+
+func TestPythonPropertyReceiverTypes(t *testing.T) {
+	mgr, err := treesitter.NewManager()
+	if err != nil {
+		t.Fatalf("treesitter.NewManager: %v", err)
+	}
+	defer mgr.Close()
+
+	reg := parser.NewRegistry()
+	if _, err := parserlang.RegisterPython(reg, mgr); err != nil {
+		t.Fatalf("RegisterPython: %v", err)
+	}
+	coord, err := parser.NewCoordinator(reg, parser.CoordinatorConfig{DeterministicSort: true})
+	if err != nil {
+		t.Fatalf("NewCoordinator: %v", err)
+	}
+	batch, err := coord.ParseFiles(context.Background(), []parser.FileInput{
+		{
+			Path: "models.py",
+			Source: []byte(`class Client:
+    def send(self):
+        pass
+
+class Service:
+    @property
+    def client(self) -> Client:
+        return Client()
+
+    @property
+    def inferred_client(self):
+        return Client()
+
+    def method_client(self) -> Client:
+        return Client()
+
+    @descriptor
+    def descriptor_client(self) -> Client:
+        return Client()
+`),
+		},
+		{
+			Path: "caller.py",
+			Source: []byte(`from models import Service
+
+def run(service: Service):
+    service.client.send()
+    service.inferred_client.send()
+    service.method_client.send()
+    service.descriptor_client.send()
+`),
+		},
+	})
+	if err != nil || len(batch.Errors) > 0 {
+		t.Fatalf("ParseFiles: err=%v errs=%v", err, batch.Errors)
+	}
+
+	g := graph.New()
+	for _, pf := range batch.Files {
+		if err := resolverlang.AddParsedFileToGraph(g, pf); err != nil {
+			t.Fatalf("AddParsedFileToGraph(%q): %v", pf.Path, err)
+		}
+	}
+	rr := resolver.NewRegistry()
+	rr.MustRegister(resolverlang.NewPythonResolver())
+
+	g.View(func(v *graph.ReadView) {
+		rc := &resolver.ResolutionContext{View: v, NameIndex: batch.NameIndex}
+		rc.IndexFiles(batch.Files)
+		for _, pf := range batch.Files {
+			if pf.Path != "caller.py" {
+				continue
+			}
+			fr, err := rr.ResolveFile(context.Background(), pf, rc)
+			if err != nil {
+				t.Fatalf("ResolveFile: %v", err)
+			}
+			want := map[uint32]graph.ResolutionTier{
+				4: resolver.TierReceiverType,
+				5: resolver.TierTypeNarrowed,
+			}
+			for _, call := range fr.Resolved {
+				if call.TargetQName != "models::Client::send" {
+					continue
+				}
+				if tier, ok := want[call.Line]; !ok {
+					t.Errorf("look-alike descriptor/method unexpectedly resolved at line %d: %+v", call.Line, call)
+				} else if call.Tier != tier || (tier == resolver.TierTypeNarrowed && call.EdgeKind != graph.EdgeLikelyCalls) {
+					t.Errorf("line %d resolved with tier/kind %s/%s, want tier %s: %+v", call.Line, call.Tier, call.EdgeKind, tier, call)
+				} else {
+					delete(want, call.Line)
+				}
+				if call.Tier == resolver.TierTypeNarrowed && call.EdgeKind == graph.EdgeCalls {
+					t.Errorf("speculative property inference must not emit CALLS: %+v", call)
+				}
+			}
+			if len(want) > 0 {
+				t.Errorf("missing property receiver calls at lines %v; resolved=%+v unresolved=%+v", want, fr.Resolved, fr.Unresolved)
 			}
 		}
 	})
