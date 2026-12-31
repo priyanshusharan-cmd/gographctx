@@ -123,3 +123,33 @@ func TestCSharpRecoveredNames(t *testing.T) {
 		}
 	}
 }
+
+func TestCSharpSkipsNameofCalls(t *testing.T) {
+	mgr, err := treesitter.NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	p, err := lang.NewCSharpParser(mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := p.Parse(context.Background(), "Nameof.cs", []byte(`class Guard {
+ void Check(string value) {
+  var label = nameof(value);
+  Log(label);
+ }
+ void Log(string msg) {}
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range f.Calls {
+		if call.CalleeName == "nameof" {
+			t.Fatalf("nameof(...) should not be recorded as a call: %+v", call)
+		}
+	}
+	if len(f.Calls) != 1 || f.Calls[0].CalleeName != "Log" {
+		t.Fatalf("expected only Log call, got %+v", f.Calls)
+	}
+}
