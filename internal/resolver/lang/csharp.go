@@ -299,24 +299,39 @@ func (*CSharpResolver) ResolveCalls(ctx context.Context, f *parser.ParsedFile, r
 		var candidates []graph.Node
 		receiver := csReceiver(f, call, types, idx)
 		tier := resolver.TierReceiverType
+		methodLabel := "C# receiver " + receiver
 		if rc.View != nil && call.IsConstructor {
 			class := idx.csType(f, call.CalleeName)
 			if class != "" {
 				name := call.CalleeName[strings.LastIndexByte(call.CalleeName, '.')+1:]
 				candidates = csMethods(rc, class+"::"+name, int(call.ArgumentCount))
+				tier = resolver.TierQualifiedImport
+				methodLabel = "C# constructor " + class
 			}
 		} else if rc.View != nil && !call.IsDynamic && receiver != "" {
 			if call.ReceiverName == "" {
 				candidates = csMethods(rc, call.CallerQName+"::"+call.CalleeName, int(call.ArgumentCount))
+				if len(candidates) > 0 {
+					tier = resolver.TierLocal
+					methodLabel = "C# local function " + call.CalleeName
+				}
 			}
 			if len(candidates) == 0 {
+				if call.ReceiverName == "" || call.ReceiverName == "this" {
+					tier = resolver.TierSelf
+					methodLabel = "C# self " + receiver
+				} else if _, hasLocal := resolver.LookupFlat(types, call.CallerQName, call.ReceiverName); !hasLocal && !strings.Contains(call.ReceiverName, "(") {
+					tier = resolver.TierQualifiedImport
+					methodLabel = "C# qualified " + receiver
+				}
 				candidates = csMethods(rc, receiver+"::"+call.CalleeName, int(call.ArgumentCount))
 			}
 			if len(candidates) == 0 {
 				candidates = idx.inherited(rc, receiver, call.CalleeName, int(call.ArgumentCount))
 			}
 			if len(candidates) == 0 {
-				tier = resolver.TierQualifiedImport
+				tier = resolver.TierReceiverType
+				methodLabel = "C# extension " + receiver
 				candidates = idx.extensionsIn(rc, f.Package, receiver, call)
 				if len(candidates) == 0 {
 					for _, u := range imports {
@@ -340,7 +355,7 @@ func (*CSharpResolver) ResolveCalls(ctx context.Context, f *parser.ParsedFile, r
 				EdgeKind:    graph.EdgeCalls,
 				Line:        call.Line,
 				Column:      uint16(call.Col),
-				Method:      "C# receiver " + receiver,
+				Method:      methodLabel,
 				LookupKey:   key,
 			})
 			continue
@@ -359,13 +374,83 @@ func (*CSharpResolver) ResolveCalls(ctx context.Context, f *parser.ParsedFile, r
 		}
 		if len(candidates) > 1 {
 			u.Status = graph.CallStatusAmbiguous
+			u.Reason = "ambiguous C# method overload"
 			for _, n := range candidates {
 				u.Candidates = append(u.Candidates, n.UID)
 			}
+		} else if isExternalCSharpCall(f, imports, idx, call, types) {
+			u.Status = graph.CallStatusExternal
+			u.Reason = "external C#/.NET symbol"
 		}
 		unresolved = append(unresolved, u)
 	}
 	return resolved, unresolved, nil
+}
+
+var externalCSTypes = map[string]bool{
+	"System": true, "Math": true, "MathF": true, "Convert": true,
+	"BitConverter": true, "BitOperations": true, "Encoding": true,
+	"Unsafe": true, "MemoryMarshal": true, "Vector": true,
+	"Vector64": true, "Vector128": true, "Vector256": true, "Vector512": true,
+	"Span": true, "ReadOnlySpan": true, "Memory": true, "ReadOnlyMemory": true,
+	"Array": true, "Buffer": true, "Enumerable": true, "Queryable": true,
+	"String": true, "Char": true, "Object": true, "Type": true, "Activator": true,
+	"GC": true, "Environment": true, "Interlocked": true, "Volatile": true,
+	"Monitor": true, "Thread": true, "Task": true, "ValueTask": true,
+	"CancellationToken": true, "Path": true, "File": true, "Directory": true,
+	"Stream": true, "StreamReader": true, "StreamWriter": true,
+	"TextReader": true, "TextWriter": true, "StringBuilder": true,
+	"Console": true, "Debug": true, "Trace": true, "Stopwatch": true,
+	"Guid": true, "DateTime": true, "TimeSpan": true, "Regex": true,
+	"List": true, "Dictionary": true, "HashSet": true, "Queue": true, "Stack": true,
+	"IEnumerable": true, "IList": true, "IDictionary": true, "ICollection": true, "IReadOnlyList": true,
+	"ArgumentNullException": true, "ArgumentException": true, "ArgumentOutOfRangeException": true,
+	"InvalidOperationException": true, "NotSupportedException": true, "NotImplementedException": true,
+	"FormatException": true, "IOException": true, "ObjectDisposedException": true, "Exception": true,
+	"string": true, "object": true, "bool": true, "char": true,
+	"byte": true, "sbyte": true, "short": true, "ushort": true,
+	"int": true, "uint": true, "long": true, "ulong": true,
+	"float": true, "double": true, "decimal": true, "nint": true, "nuint": true,
+}
+
+func isExternalCSharpCall(f *parser.ParsedFile, imports []resolver.ResolvedImport, idx *csIndex, call parser.ParsedCall, types map[string]resolver.TypeInfo) bool {
+	if call.IsDynamic {
+		return false
+	}
+	target := call.ReceiverName
+	if call.IsConstructor || target == "" {
+		target = call.CalleeName
+	}
+	if !call.IsConstructor && call.ReceiverName == "" {
+		return false
+	}
+	root := strings.TrimSpace(target)
+	if dot := strings.IndexByte(root, '.'); dot >= 0 {
+		root = root[:dot]
+	}
+	if generic := strings.IndexByte(root, '<'); generic >= 0 {
+		root = root[:generic]
+	}
+	for _, u := range imports {
+		if u.IsExternal && u.Alias != "" && u.Alias == root {
+			return true
+		}
+	}
+	if root != "" && idx.csType(f, root) == "" && externalCSTypes[root] {
+		return true
+	}
+	if call.ReceiverName != "" {
+		if t, ok := resolver.LookupFlat(types, call.CallerQName, call.ReceiverName); ok {
+			base := strings.TrimSuffix(strings.TrimSpace(t.Name), "?")
+			if before, _, cut := strings.Cut(base, "<"); cut {
+				base = before
+			}
+			if idx.csType(f, base) == "" && (strings.HasSuffix(base, "[]") || externalCSTypes[base]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ResolveLinks uses the declared target kind, since C# uses the same syntax

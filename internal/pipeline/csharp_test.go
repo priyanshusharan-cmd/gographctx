@@ -9,6 +9,7 @@ import (
 	"github.com/roshankumar0036singh/gographctx/internal/config"
 	"github.com/roshankumar0036singh/gographctx/internal/graph"
 	"github.com/roshankumar0036singh/gographctx/internal/pipeline"
+	"github.com/roshankumar0036singh/gographctx/internal/storage"
 )
 
 func TestCSharpCrossFileResolution(t *testing.T) {
@@ -81,9 +82,24 @@ public class Handler : Base {
 			return n.UID
 		}
 		run := node("App::Handler::Run")
-		for _, target := range []string{"Domain::IStore::Save", "Domain::Order::Ship", "Tools::Extensions::Archive", "Domain::Audit::Log", "App::Handler::Helper", "Domain::Job::Job", "Domain::Job::Start", "Domain::Base::Inherited", "App::Handler::Many", "App::Handler::Run::Local"} {
-			if !v.HasEdge(run, node(target), graph.EdgeCalls) {
+		wantTiers := map[string]graph.ResolutionTier{
+			"Domain::IStore::Save":       graph.TierReceiverType,
+			"Domain::Order::Ship":        graph.TierReceiverType,
+			"Tools::Extensions::Archive": graph.TierReceiverType,
+			"Domain::Audit::Log":         graph.TierQualifiedImport,
+			"Domain::Job::Job":           graph.TierQualifiedImport,
+			"Domain::Job::Start":         graph.TierReceiverType,
+			"App::Handler::Helper":       graph.TierSelf,
+			"Domain::Base::Inherited":    graph.TierSelf,
+			"App::Handler::Many":         graph.TierSelf,
+			"App::Handler::Run::Local":   graph.TierLocal,
+		}
+		for target, wantTier := range wantTiers {
+			edge, ok := v.GetEdge(run, node(target), graph.EdgeCalls)
+			if !ok {
 				t.Errorf("missing call to %s", target)
+			} else if edge.Tier != wantTier {
+				t.Errorf("%s tier = %v, want %v", target, edge.Tier, wantTier)
 			}
 		}
 		if v.HasEdge(run, node("Domain::Store::Save"), graph.EdgeCalls) {
@@ -99,4 +115,68 @@ public class Handler : Base {
 			t.Error("missing inheritance")
 		}
 	})
+
+	// Verify snapshot reload preserves Optional/Variadic flags needed by csAccepts.
+	store, loaded, _, err := storage.LoadStore(
+		res.StoreDir,
+		storage.WriteOptions{Compress: true},
+		storage.WALOptions{},
+		storage.LoadOptions{AllowTrailingPartialWAL: true},
+	)
+	if err != nil {
+		t.Fatalf("LoadStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	loaded.View(func(v *graph.ReadView) {
+		helper, err := v.GetUniqueByQName("App::Handler::Helper")
+		if err != nil || len(helper.Params) != 1 || !helper.Params[0].Optional {
+			t.Fatalf("reloaded Helper lost Optional flag: %+v (err=%v)", helper.Params, err)
+		}
+		many, err := v.GetUniqueByQName("App::Handler::Many")
+		if err != nil || len(many.Params) != 1 || !many.Params[0].Variadic {
+			t.Fatalf("reloaded Many lost Variadic flag: %+v (err=%v)", many.Params, err)
+		}
+	})
+}
+
+func TestCSharpDiagnosticsExternalAndAmbiguous(t *testing.T) {
+	root := t.TempDir()
+	src := `using System;
+namespace App;
+public class Worker {
+ public void Over(int a) {}
+ public void Over(string a) {}
+ public void Run(string text) {
+  Console.WriteLine(text);
+  _ = text.Trim();
+  Over(1);
+ }
+}
+`
+	if err := os.WriteFile(filepath.Join(root, "Worker.cs"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := pipeline.IndexRepository(context.Background(), root, config.DefaultConfig(), pipeline.IndexOptions{Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var extCount, ambigCount int
+	var sawAmbigReason bool
+	for _, cs := range res.Graph.GetCallSites() {
+		switch cs.Status {
+		case graph.CallStatusExternal:
+			extCount++
+		case graph.CallStatusAmbiguous:
+			ambigCount++
+			if cs.Reason == "ambiguous C# method overload" {
+				sawAmbigReason = true
+			}
+		}
+	}
+	if extCount != 2 {
+		t.Fatalf("ExternalCallSites = %d, want 2 (Console.WriteLine + string.Trim); sites=%+v", extCount, res.Graph.GetCallSites())
+	}
+	if ambigCount != 1 || !sawAmbigReason {
+		t.Fatalf("AmbiguousCallSites = %d (sawAmbigReason=%v), want 1; sites=%+v", ambigCount, sawAmbigReason, res.Graph.GetCallSites())
+	}
 }
