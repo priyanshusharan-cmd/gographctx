@@ -7,6 +7,8 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/roshankumar0036singh/gographctx/internal/graph"
@@ -238,11 +240,30 @@ func TestSnapshotCorruptionAndAtomicWrite(t *testing.T) {
 
 	// Version mismatch -> ErrVersionMismatch
 	badVer := bytes.Clone(origBytes)
-	binary.LittleEndian.PutUint32(badVer[8:12], 99)
+	binary.LittleEndian.PutUint32(badVer[8:12], FormatVersion+1)
 	badVerPath := filepath.Join(dir, "bad_ver.ggctx")
 	mustWriteFile(t, badVerPath, badVer)
 	if _, _, err := ReadSnapshotDecode(badVerPath); !errors.Is(err, ErrVersionMismatch) {
 		t.Fatalf("expected ErrVersionMismatch, got %v", err)
+	} else {
+		for _, want := range []string{
+			"snapshot format version " + strconv.FormatUint(uint64(FormatVersion+1), 10),
+			"supported versions: " + strconv.FormatUint(uint64(FormatVersion), 10),
+			"gographctx index --force",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("version mismatch error missing %q: %v", want, err)
+			}
+		}
+	}
+
+	badWALVersion := (WALHeader{Magic: WALMagic, Version: FormatVersion + 1}).MarshalBinary()
+	if _, err := UnmarshalWALHeader(badWALVersion[:]); !errors.Is(err, ErrVersionMismatch) {
+		t.Fatalf("expected WAL ErrVersionMismatch, got %v", err)
+	} else if !strings.Contains(err.Error(), "WAL format version") ||
+		!strings.Contains(err.Error(), "supported versions: "+strconv.FormatUint(uint64(FormatVersion), 10)) ||
+		!strings.Contains(err.Error(), "gographctx index --force") {
+		t.Fatalf("WAL version mismatch error missing actionable details: %v", err)
 	}
 
 	// Truncated header -> ErrInvalidFormat
@@ -493,5 +514,87 @@ func TestSnapshotAndWALPreserveParamFlags(t *testing.T) {
 	gotWAL, ok := replayed.GetNode(uWAL)
 	if !ok || len(gotWAL.Params) != 2 || !gotWAL.Params[0].Optional || !gotWAL.Params[1].Variadic || gotWAL.Exported {
 		t.Fatalf("WAL replay did not preserve Param flags: %+v (ok=%v)", gotWAL, ok)
+	}
+}
+
+func TestSnapshotAndWALPreserveIsAlias(t *testing.T) {
+	dir := t.TempDir()
+	g := graph.New()
+	aliasNode := graph.Node{
+		Kind:      graph.KindTypeAlias,
+		Name:      "LocalID",
+		QName:     "pkg::LocalID",
+		File:      "pkg/types.go",
+		StartLine: 3,
+		Language:  "go",
+		Type:      "string",
+		IsAlias:   true,
+		Exported:  true,
+	}
+	definedNode := graph.Node{
+		Kind:      graph.KindTypeAlias,
+		Name:      "DefinedID",
+		QName:     "pkg::DefinedID",
+		File:      "pkg/types.go",
+		StartLine: 4,
+		Language:  "go",
+		Type:      "string",
+		IsAlias:   false,
+		Exported:  true,
+	}
+	uAlias, err := g.AddNode(aliasNode)
+	if err != nil {
+		t.Fatalf("AddNode(aliasNode): %v", err)
+	}
+	uDefined, err := g.AddNode(definedNode)
+	if err != nil {
+		t.Fatalf("AddNode(definedNode): %v", err)
+	}
+
+	snapPath := filepath.Join(dir, "index.ggctx")
+	if _, err := WriteSnapshot(snapPath, g, WriteOptions{Compress: true}); err != nil {
+		t.Fatalf("WriteSnapshot: %v", err)
+	}
+	loadedSnap, _, err := ReadSnapshotDecode(snapPath)
+	if err != nil {
+		t.Fatalf("ReadSnapshotDecode: %v", err)
+	}
+	gotSnapAlias, ok := loadedSnap.GetNode(uAlias)
+	if !ok || !gotSnapAlias.IsAlias || !gotSnapAlias.Exported {
+		t.Fatalf("snapshot did not preserve IsAlias=true,Exported=true: %+v (ok=%v)", gotSnapAlias, ok)
+	}
+	gotSnapDef, ok := loadedSnap.GetNode(uDefined)
+	if !ok || gotSnapDef.IsAlias || !gotSnapDef.Exported {
+		t.Fatalf("snapshot did not preserve IsAlias=false,Exported=true: %+v (ok=%v)", gotSnapDef, ok)
+	}
+
+	// Verify WAL ReplaceFile delta also preserves IsAlias across replay.
+	walDir := t.TempDir()
+	store, err := OpenStore(walDir, WriteOptions{Compress: true}, WALOptions{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	walAlias := graph.Node{
+		Kind:      graph.KindTypeAlias,
+		Name:      "WALAlias",
+		QName:     "pkg::WALAlias",
+		File:      "pkg/wal.go",
+		StartLine: 2,
+		Language:  "go",
+		Type:      "int",
+		IsAlias:   true,
+	}
+	uWAL := graph.ComputeNodeUID(walAlias)
+	if _, err := store.AppendReplaceFile("pkg/wal.go", []graph.Node{walAlias}, nil, nil); err != nil {
+		t.Fatalf("AppendReplaceFile: %v", err)
+	}
+	replayed := graph.New()
+	if _, err := ReplayWALDecode(store.WALPath(), replayed, false); err != nil {
+		t.Fatalf("ReplayWALDecode: %v", err)
+	}
+	gotWAL, ok := replayed.GetNode(uWAL)
+	if !ok || !gotWAL.IsAlias || gotWAL.Exported {
+		t.Fatalf("WAL replay did not preserve IsAlias=true,Exported=false: %+v (ok=%v)", gotWAL, ok)
 	}
 }

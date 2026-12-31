@@ -85,7 +85,8 @@ func UnmarshalSnapshotHeader(data []byte) (SnapshotHeader, error) {
 	}
 	h.Version = binary.LittleEndian.Uint32(data[8:12])
 	if h.Version != FormatVersion {
-		return SnapshotHeader{}, fmt.Errorf("%w: got %d, want %d", ErrVersionMismatch, h.Version, FormatVersion)
+		return SnapshotHeader{}, fmt.Errorf("%w: snapshot format version %d is unsupported (supported versions: %d); run `gographctx index --force` to rebuild the index",
+			ErrVersionMismatch, h.Version, FormatVersion)
 	}
 	h.Flags = binary.LittleEndian.Uint32(data[12:16])
 	h.NodeCount = binary.LittleEndian.Uint64(data[16:24])
@@ -124,7 +125,8 @@ func UnmarshalWALHeader(data []byte) (WALHeader, error) {
 	}
 	h.Version = binary.LittleEndian.Uint32(data[8:12])
 	if h.Version != FormatVersion {
-		return WALHeader{}, fmt.Errorf("%w: WAL version %d, want %d", ErrVersionMismatch, h.Version, FormatVersion)
+		return WALHeader{}, fmt.Errorf("%w: WAL format version %d is unsupported (supported versions: %d); run `gographctx index --force` to rebuild the index",
+			ErrVersionMismatch, h.Version, FormatVersion)
 	}
 	h.Reserved = binary.LittleEndian.Uint32(data[12:16])
 	return h, nil
@@ -509,6 +511,7 @@ func writeNodeRecord(w *binWriter, n *graph.Node, st *stringTable) {
 	w.writeU16(n.Complexity)
 	const (
 		nodeFlagExported      uint8 = 1 << 0
+		nodeFlagIsAlias       uint8 = 1 << 1
 		nodeFlagHasParamFlags uint8 = 1 << 2
 		paramFlagOptional     uint8 = 1 << 0
 		paramFlagVariadic     uint8 = 1 << 1
@@ -523,6 +526,9 @@ func writeNodeRecord(w *binWriter, n *graph.Node, st *stringTable) {
 	var nodeFlags uint8
 	if n.Exported {
 		nodeFlags |= nodeFlagExported
+	}
+	if n.IsAlias {
+		nodeFlags |= nodeFlagIsAlias
 	}
 	if hasParamFlags {
 		nodeFlags |= nodeFlagHasParamFlags
@@ -607,6 +613,7 @@ func readNodeRecord(r recordReader, tbl []string) (graph.Node, error) {
 	}
 	const (
 		nodeFlagExported      uint8 = 1 << 0
+		nodeFlagIsAlias       uint8 = 1 << 1
 		nodeFlagHasParamFlags uint8 = 1 << 2
 		paramFlagOptional     uint8 = 1 << 0
 		paramFlagVariadic     uint8 = 1 << 1
@@ -616,6 +623,7 @@ func readNodeRecord(r recordReader, tbl []string) (graph.Node, error) {
 		return n, err
 	}
 	n.Exported = (nodeFlags & nodeFlagExported) != 0
+	n.IsAlias = (nodeFlags & nodeFlagIsAlias) != 0
 	hasParamFlags := (nodeFlags & nodeFlagHasParamFlags) != 0
 
 	paramCount, err := r.readUvarint()
