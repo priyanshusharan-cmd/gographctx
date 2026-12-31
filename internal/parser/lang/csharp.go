@@ -315,6 +315,9 @@ func (e *csExtractor) walk(n *gotreesitter.Node, ns string, owner int, caller st
 					}
 				}
 			}
+			if !call.IsConstructor && call.ReceiverName == "" && call.CalleeName == "nameof" {
+				return
+			}
 			if call.CalleeName != "" {
 				e.out.Calls = append(e.out.Calls, call)
 			}

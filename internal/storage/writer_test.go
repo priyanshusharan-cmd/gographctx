@@ -423,3 +423,75 @@ func TestCorruptCountsAndWALOverflowGuards(t *testing.T) {
 		t.Fatalf("expected ErrInvalidFormat on bogus huge snapshot nodeCount, got %v", err)
 	}
 }
+
+func TestSnapshotAndWALPreserveParamFlags(t *testing.T) {
+	dir := t.TempDir()
+	g := graph.New()
+	fnNode := graph.Node{
+		Kind:      graph.KindFunction,
+		Name:      "Configure",
+		QName:     "App::Service::Configure",
+		File:      "Service.cs",
+		StartLine: 10,
+		Language:  "csharp",
+		Exported:  true,
+		Params: []graph.Param{
+			{Name: "required", Type: "string"},
+			{Name: "retries", Type: "int", Optional: true},
+			{Name: "tags", Type: "string[]", Variadic: true},
+		},
+	}
+	uFn, err := g.AddNode(fnNode)
+	if err != nil {
+		t.Fatalf("AddNode: %v", err)
+	}
+
+	snapPath := filepath.Join(dir, "index.ggctx")
+	if _, err := WriteSnapshot(snapPath, g, WriteOptions{Compress: true}); err != nil {
+		t.Fatalf("WriteSnapshot: %v", err)
+	}
+	loadedSnap, _, err := ReadSnapshotDecode(snapPath)
+	if err != nil {
+		t.Fatalf("ReadSnapshotDecode: %v", err)
+	}
+	gotSnap, ok := loadedSnap.GetNode(uFn)
+	if !ok || len(gotSnap.Params) != 3 {
+		t.Fatalf("loaded snapshot node mismatch: %+v (ok=%v)", gotSnap, ok)
+	}
+	if gotSnap.Params[0].Optional || gotSnap.Params[0].Variadic ||
+		!gotSnap.Params[1].Optional || gotSnap.Params[1].Variadic ||
+		gotSnap.Params[2].Optional || !gotSnap.Params[2].Variadic || !gotSnap.Exported {
+		t.Fatalf("snapshot did not preserve Param flags: %+v", gotSnap.Params)
+	}
+
+	walDir := t.TempDir()
+	store, err := OpenStore(walDir, WriteOptions{Compress: true}, WALOptions{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	walFn := graph.Node{
+		Kind:      graph.KindFunction,
+		Name:      "Emit",
+		QName:     "App::Service::Emit",
+		File:      "Emit.cs",
+		StartLine: 3,
+		Language:  "csharp",
+		Params: []graph.Param{
+			{Name: "opt", Type: "bool", Optional: true, Variadic: false},
+			{Name: "rest", Type: "object[]", Variadic: true},
+		},
+	}
+	uWAL := graph.ComputeNodeUID(walFn)
+	if _, err := store.AppendReplaceFile("Emit.cs", []graph.Node{walFn}, nil, nil); err != nil {
+		t.Fatalf("AppendReplaceFile: %v", err)
+	}
+	replayed := graph.New()
+	if _, err := ReplayWALDecode(store.WALPath(), replayed, false); err != nil {
+		t.Fatalf("ReplayWALDecode: %v", err)
+	}
+	gotWAL, ok := replayed.GetNode(uWAL)
+	if !ok || len(gotWAL.Params) != 2 || !gotWAL.Params[0].Optional || !gotWAL.Params[1].Variadic || gotWAL.Exported {
+		t.Fatalf("WAL replay did not preserve Param flags: %+v (ok=%v)", gotWAL, ok)
+	}
+}

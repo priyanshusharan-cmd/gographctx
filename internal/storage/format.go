@@ -507,16 +507,42 @@ func writeNodeRecord(w *binWriter, n *graph.Node, st *stringTable) {
 	w.writeU32(n.StartLine)
 	w.writeU32(n.EndLine)
 	w.writeU16(n.Complexity)
-	if n.Exported {
-		w.writeU8(1)
-	} else {
-		w.writeU8(0)
+	const (
+		nodeFlagExported      uint8 = 1 << 0
+		nodeFlagHasParamFlags uint8 = 1 << 2
+		paramFlagOptional     uint8 = 1 << 0
+		paramFlagVariadic     uint8 = 1 << 1
+	)
+	hasParamFlags := false
+	for i := range n.Params {
+		if n.Params[i].Optional || n.Params[i].Variadic {
+			hasParamFlags = true
+			break
+		}
 	}
+	var nodeFlags uint8
+	if n.Exported {
+		nodeFlags |= nodeFlagExported
+	}
+	if hasParamFlags {
+		nodeFlags |= nodeFlagHasParamFlags
+	}
+	w.writeU8(nodeFlags)
 
 	w.writeUvarint(uint64(len(n.Params)))
 	for i := range n.Params {
 		w.writeString(n.Params[i].Name)
 		w.writeUvarint(uint64(st.intern(n.Params[i].Type)))
+		if hasParamFlags {
+			var pflags uint8
+			if n.Params[i].Optional {
+				pflags |= paramFlagOptional
+			}
+			if n.Params[i].Variadic {
+				pflags |= paramFlagVariadic
+			}
+			w.writeU8(pflags)
+		}
 	}
 
 	w.writeUvarint(uint64(len(n.Decorators)))
@@ -579,18 +605,29 @@ func readNodeRecord(r recordReader, tbl []string) (graph.Node, error) {
 	if n.Complexity, err = r.readU16(); err != nil {
 		return n, err
 	}
-	exp, err := r.readU8()
+	const (
+		nodeFlagExported      uint8 = 1 << 0
+		nodeFlagHasParamFlags uint8 = 1 << 2
+		paramFlagOptional     uint8 = 1 << 0
+		paramFlagVariadic     uint8 = 1 << 1
+	)
+	nodeFlags, err := r.readU8()
 	if err != nil {
 		return n, err
 	}
-	n.Exported = exp != 0
+	n.Exported = (nodeFlags & nodeFlagExported) != 0
+	hasParamFlags := (nodeFlags & nodeFlagHasParamFlags) != 0
 
 	paramCount, err := r.readUvarint()
 	if err != nil {
 		return n, err
 	}
 	if paramCount > 0 {
-		if err := r.checkCount(paramCount, 2, "param"); err != nil {
+		minParamBytes := uint64(2)
+		if hasParamFlags {
+			minParamBytes = 3
+		}
+		if err := r.checkCount(paramCount, minParamBytes, "param"); err != nil {
 			return n, err
 		}
 		n.Params = make([]graph.Param, 0, r.safePreallocCap(paramCount))
@@ -601,6 +638,14 @@ func readNodeRecord(r recordReader, tbl []string) (graph.Node, error) {
 			}
 			if p.Type, err = r.lookupTableString(tbl); err != nil {
 				return n, err
+			}
+			if hasParamFlags {
+				pflags, err := r.readU8()
+				if err != nil {
+					return n, err
+				}
+				p.Optional = (pflags & paramFlagOptional) != 0
+				p.Variadic = (pflags & paramFlagVariadic) != 0
 			}
 			n.Params = append(n.Params, p)
 		}
